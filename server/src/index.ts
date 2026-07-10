@@ -1,6 +1,12 @@
+try {
+  process.loadEnvFile(); // optional local .env; hosted envs inject vars directly
+} catch {
+  /* no .env file present */
+}
+
 import { createServer } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
-import { transcribe } from "./transcribe.js";
+import { transcribe, transcriptionMode } from "./transcribe.js";
 import type { ClientMessage, ServerMessage } from "./types.js";
 
 /**
@@ -48,8 +54,15 @@ wss.on("connection", (ws) => {
       const audio = Buffer.isBuffer(data)
         ? data
         : Buffer.concat((Array.isArray(data) ? data : [data]) as Buffer[]);
+      // Chunks this small are silence or a truncated container — skip the API call.
+      if (audio.length < 1_000) return;
       try {
+        const started = Date.now();
         const text = (await transcribe(audio, session.mimeType)).trim();
+        // Log timing only — never transcript content or audio.
+        console.log(
+          `chunk ${audio.length}B -> ${text.length} chars in ${Date.now() - started}ms`
+        );
         if (!text) return;
         const id = session.nextCaptionId++;
         session.transcript.push(text);
@@ -81,5 +94,9 @@ wss.on("connection", (ws) => {
 });
 
 httpServer.listen(PORT, () => {
-  console.log(`decode-rx server listening on :${PORT}`);
+  console.log(
+    `decode-rx server listening on :${PORT} (transcription: ${transcriptionMode}${
+      transcriptionMode === "mock" ? " — set OPENAI_API_KEY for Whisper" : ""
+    })`
+  );
 });

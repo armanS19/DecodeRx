@@ -16,7 +16,8 @@ const timeout = setTimeout(() => {
 ws.on("open", () => {
   console.log(`connected to ${url}`);
   ws.send(JSON.stringify({ type: "start", mimeType: "audio/webm" }));
-  ws.send(Buffer.from([0x1a, 0x45, 0xdf, 0xa3, 0x00, 0x01, 0x02, 0x03]));
+  // Large enough to clear the server's silence/min-size guard (1KB).
+  ws.send(Buffer.alloc(4096, 0x5a));
 });
 
 ws.on("message", (data) => {

@@ -1,10 +1,12 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { pickMimeType, useRecorder } from "@/lib/useRecorder";
 import { useCaptionSocket } from "@/lib/useCaptionSocket";
 import CaptionText from "@/components/session/CaptionText";
+import SessionSummary from "@/components/session/SessionSummary";
+import type { JargonHit } from "@/lib/protocol";
 
 type Phase = "idle" | "live" | "ended";
 
@@ -29,6 +31,8 @@ function LevelMeter({ level, active }: { level: number; active: boolean }) {
 
 export default function SessionPage() {
   const [phase, setPhase] = useState<Phase>("idle");
+  const [startedAt, setStartedAt] = useState<Date | null>(null);
+  const [endedAt, setEndedAt] = useState<Date | null>(null);
   const socket = useCaptionSocket();
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -45,6 +49,21 @@ export default function SessionPage() {
   const recorder = useRecorder(handleChunk);
   const listening = recorder.state === "recording";
 
+  // Every unique term decoded this session, in order of first appearance.
+  const decodedTerms = useMemo(() => {
+    const seen = new Set<string>();
+    const terms: JargonHit[] = [];
+    for (const caption of socket.captions) {
+      for (const hit of caption.jargon) {
+        const key = hit.term.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        terms.push(hit);
+      }
+    }
+    return terms;
+  }, [socket.captions]);
+
   // Keep the newest caption in view.
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
@@ -53,16 +72,21 @@ export default function SessionPage() {
   const begin = async () => {
     socket.connect(pickMimeType() ?? "audio/webm");
     await recorder.start();
+    setStartedAt(new Date());
+    setEndedAt(null);
     setPhase("live");
   };
 
   const end = () => {
     recorder.stop();
     socket.disconnect();
+    setEndedAt(new Date());
     setPhase("ended");
   };
 
   const problem = recorder.error ?? socket.socketError;
+  const showSummary =
+    phase === "ended" && decodedTerms.length > 0 && startedAt && endedAt;
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -111,16 +135,15 @@ export default function SessionPage() {
         )}
       </header>
 
-      <main className="mx-auto flex w-full max-w-3xl flex-1 flex-col px-6 py-10">
-        {phase !== "live" && (
+      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col px-6 py-10">
+        {phase === "idle" && (
           <div className="my-auto text-center">
             <h1 className="font-display text-3xl font-bold tracking-tight">
-              {phase === "ended" ? "Session ended" : "Live captioning"}
+              Live captioning
             </h1>
             <p className="mx-auto mt-3 max-w-md text-lg leading-relaxed text-spruce/75">
-              {phase === "ended"
-                ? "Thanks for trying Decode Rx. Start another session whenever you're ready."
-                : "Set your device where it can hear the conversation, then start. Captions appear here within a couple of seconds."}
+              Set your device where it can hear the conversation, then start.
+              Captions appear here within a couple of seconds.
             </p>
             {problem && (
               <p
@@ -133,31 +156,86 @@ export default function SessionPage() {
           </div>
         )}
 
+        {phase === "ended" &&
+          (showSummary ? (
+            <div className="py-6">
+              <SessionSummary
+                jargon={decodedTerms}
+                startedAt={startedAt}
+                endedAt={endedAt}
+              />
+            </div>
+          ) : (
+            <div className="my-auto text-center">
+              <h1 className="font-display text-3xl font-bold tracking-tight">
+                Session ended
+              </h1>
+              <p className="mx-auto mt-3 max-w-md text-lg leading-relaxed text-spruce/75">
+                No medical jargon needed decoding this time. Start another
+                session whenever you&rsquo;re ready.
+              </p>
+            </div>
+          ))}
+
         {phase === "live" && (
-          <div
-            className="flex flex-1 flex-col justify-end gap-5 text-2xl leading-relaxed"
-            aria-live="polite"
-          >
-            {problem && (
-              <p
-                role="alert"
-                className="rounded-xl bg-signal-soft px-4 py-3 text-sm font-bold text-signal"
-              >
-                {problem}
-              </p>
-            )}
-            {socket.captions.length === 0 ? (
-              <p className="text-spruce/40">
-                Listening… captions will appear here as you speak.
-              </p>
-            ) : (
-              socket.captions.map((c) => (
-                <p key={c.id} className="caption-in">
-                  <CaptionText caption={c} />
+          <div className="grid flex-1 gap-8 lg:grid-cols-[1fr_16rem]">
+            <div
+              className="flex flex-col justify-end gap-5 text-2xl leading-relaxed"
+              aria-live="polite"
+            >
+              {problem && (
+                <p
+                  role="alert"
+                  className="rounded-xl bg-signal-soft px-4 py-3 text-sm font-bold text-signal"
+                >
+                  {problem}
                 </p>
-              ))
-            )}
-            <div ref={endRef} />
+              )}
+              {socket.captions.length === 0 ? (
+                <p className="text-spruce/40">
+                  Listening… captions will appear here as you speak.
+                </p>
+              ) : (
+                socket.captions.map((c) => (
+                  <p key={c.id} className="caption-in">
+                    <CaptionText caption={c} />
+                  </p>
+                ))
+              )}
+              <div ref={endRef} />
+            </div>
+
+            {/* Decoded-so-far panel: quiet running list, screenshot-ready at the end */}
+            <aside
+              className="hidden lg:block"
+              aria-label="Terms decoded so far"
+            >
+              <div className="sticky top-24">
+                <h2 className="text-xs font-bold uppercase tracking-widest text-spruce/50">
+                  Decoded so far ({decodedTerms.length})
+                </h2>
+                <ul className="mt-3 space-y-2">
+                  {decodedTerms.map((j) => (
+                    <li
+                      key={j.term.toLowerCase()}
+                      className="rounded-xl border-l-4 border-signal bg-chalk p-3 ring-1 ring-spruce/10"
+                    >
+                      <span className="block text-sm font-bold text-signal">
+                        {j.term.toLowerCase()}
+                      </span>
+                      <span className="mt-0.5 block text-sm leading-snug">
+                        {j.explanation}
+                      </span>
+                    </li>
+                  ))}
+                  {decodedTerms.length === 0 && (
+                    <li className="text-sm text-spruce/40">
+                      Jargon translations will collect here.
+                    </li>
+                  )}
+                </ul>
+              </div>
+            </aside>
           </div>
         )}
       </main>

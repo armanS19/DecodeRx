@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { pickMimeType, useRecorder } from "@/lib/useRecorder";
 import { useCaptionSocket } from "@/lib/useCaptionSocket";
+import CaptionText from "@/components/session/CaptionText";
 
 type Phase = "idle" | "live" | "ended";
 
@@ -152,7 +153,7 @@ export default function SessionPage() {
             ) : (
               socket.captions.map((c) => (
                 <p key={c.id} className="caption-in">
-                  {c.text}
+                  <CaptionText caption={c} />
                 </p>
               ))
             )}

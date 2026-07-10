@@ -7,6 +7,7 @@ try {
 import { createServer } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
 import { transcribe, transcriptionMode } from "./transcribe.js";
+import { findGlossaryTerms } from "./jargon.js";
 import type { ClientMessage, ServerMessage } from "./types.js";
 
 /**
@@ -68,6 +69,17 @@ wss.on("connection", (ws) => {
         session.transcript.push(text);
         // Caption goes out immediately — jargon passes run after this.
         send(ws, { type: "caption", id, text });
+
+        // Fast path: deterministic glossary lookup, effectively instant.
+        for (const hit of findGlossaryTerms(text)) {
+          send(ws, {
+            type: "jargon",
+            captionId: id,
+            term: hit.term,
+            explanation: hit.explanation,
+            source: "glossary",
+          });
+        }
       } catch (err) {
         console.error("transcription failed:", err);
         send(ws, {

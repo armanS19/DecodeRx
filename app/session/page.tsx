@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useState } from "react";
-import { useRecorder } from "@/lib/useRecorder";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { pickMimeType, useRecorder } from "@/lib/useRecorder";
+import { useCaptionSocket } from "@/lib/useCaptionSocket";
 
 type Phase = "idle" | "live" | "ended";
 
@@ -27,30 +28,44 @@ function LevelMeter({ level, active }: { level: number; active: boolean }) {
 
 export default function SessionPage() {
   const [phase, setPhase] = useState<Phase>("idle");
+  const socket = useCaptionSocket();
+  const endRef = useRef<HTMLDivElement>(null);
 
-  const handleChunk = useCallback((blob: Blob) => {
-    // Pipeline verification step: chunks will stream to the WebSocket backend.
-    console.log(
-      `[decode-rx] audio chunk captured: ${blob.size} bytes (${blob.type})`
-    );
-  }, []);
+  const handleChunk = useCallback(
+    (blob: Blob) => {
+      console.log(
+        `[decode-rx] audio chunk captured: ${blob.size} bytes (${blob.type})`
+      );
+      void socket.sendChunk(blob);
+    },
+    [socket.sendChunk] // eslint-disable-line react-hooks/exhaustive-deps
+  );
 
   const recorder = useRecorder(handleChunk);
   const listening = recorder.state === "recording";
 
+  // Keep the newest caption in view.
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
+  }, [socket.captions.length]);
+
   const begin = async () => {
+    socket.connect(pickMimeType() ?? "audio/webm");
     await recorder.start();
     setPhase("live");
   };
 
   const end = () => {
     recorder.stop();
+    socket.disconnect();
     setPhase("ended");
   };
 
+  const problem = recorder.error ?? socket.socketError;
+
   return (
     <div className="flex min-h-screen flex-col">
-      <header className="flex items-center justify-between border-b border-spruce/10 bg-chalk px-6 py-4">
+      <header className="sticky top-0 z-10 flex items-center justify-between border-b border-spruce/10 bg-chalk px-6 py-4">
         <Link
           href="/"
           className="flex items-center gap-2 font-display text-lg font-bold tracking-tight"
@@ -65,7 +80,6 @@ export default function SessionPage() {
         <div
           className="flex items-center gap-2 text-sm font-bold"
           role="status"
-          aria-live="polite"
         >
           <span
             aria-hidden
@@ -107,12 +121,12 @@ export default function SessionPage() {
                 ? "Thanks for trying Decode Rx. Start another session whenever you're ready."
                 : "Set your device where it can hear the conversation, then start. Captions appear here within a couple of seconds."}
             </p>
-            {recorder.error && (
+            {problem && (
               <p
                 role="alert"
                 className="mx-auto mt-4 max-w-md rounded-xl bg-signal-soft px-4 py-3 text-sm font-bold text-signal"
               >
-                {recorder.error}
+                {problem}
               </p>
             )}
           </div>
@@ -123,9 +137,26 @@ export default function SessionPage() {
             className="flex flex-1 flex-col justify-end gap-5 text-2xl leading-relaxed"
             aria-live="polite"
           >
-            <p className="text-spruce/40">
-              Listening… captions will appear here as you speak.
-            </p>
+            {problem && (
+              <p
+                role="alert"
+                className="rounded-xl bg-signal-soft px-4 py-3 text-sm font-bold text-signal"
+              >
+                {problem}
+              </p>
+            )}
+            {socket.captions.length === 0 ? (
+              <p className="text-spruce/40">
+                Listening… captions will appear here as you speak.
+              </p>
+            ) : (
+              socket.captions.map((c) => (
+                <p key={c.id} className="caption-in">
+                  {c.text}
+                </p>
+              ))
+            )}
+            <div ref={endRef} />
           </div>
         )}
       </main>

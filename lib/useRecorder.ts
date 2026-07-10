@@ -18,7 +18,7 @@ export type RecorderState = "idle" | "requesting" | "recording" | "error";
 
 const CHUNK_MS = 3000;
 
-function pickMimeType(): string | undefined {
+export function pickMimeType(): string | undefined {
   if (typeof MediaRecorder === "undefined") return undefined;
   return ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((t) =>
     MediaRecorder.isTypeSupported(t)

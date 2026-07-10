@@ -1,0 +1,85 @@
+import { createServer } from "node:http";
+import { WebSocketServer, WebSocket } from "ws";
+import { transcribe } from "./transcribe.js";
+import type { ClientMessage, ServerMessage } from "./types.js";
+
+/**
+ * Decode Rx realtime backend.
+ *
+ * Browser mic chunks arrive as binary WebSocket frames. Each chunk is
+ * transcribed, appended to the session's rolling transcript, and the caption
+ * is pushed back immediately. Jargon detection (added in later stages) runs
+ * after the caption is sent — captions are never blocked on it.
+ *
+ * PRIVACY: audio buffers exist only for the lifetime of the transcription
+ * call below. They are never written to disk, a database, or logs.
+ */
+
+const PORT = Number(process.env.PORT ?? 8787);
+
+interface Session {
+  mimeType: string;
+  transcript: string[];
+  nextCaptionId: number;
+}
+
+function send(ws: WebSocket, msg: ServerMessage) {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+}
+
+const httpServer = createServer((req, res) => {
+  // Health check endpoint for the hosting platform.
+  res.writeHead(200, { "content-type": "text/plain" });
+  res.end("decode-rx server ok");
+});
+
+const wss = new WebSocketServer({ server: httpServer });
+
+wss.on("connection", (ws) => {
+  const session: Session = {
+    mimeType: "audio/webm",
+    transcript: [],
+    nextCaptionId: 1,
+  };
+  send(ws, { type: "ready" });
+
+  ws.on("message", async (data, isBinary) => {
+    if (isBinary) {
+      const audio = Buffer.isBuffer(data)
+        ? data
+        : Buffer.concat((Array.isArray(data) ? data : [data]) as Buffer[]);
+      try {
+        const text = (await transcribe(audio, session.mimeType)).trim();
+        if (!text) return;
+        const id = session.nextCaptionId++;
+        session.transcript.push(text);
+        // Caption goes out immediately — jargon passes run after this.
+        send(ws, { type: "caption", id, text });
+      } catch (err) {
+        console.error("transcription failed:", err);
+        send(ws, {
+          type: "error",
+          message: "Transcription failed for one chunk of audio.",
+        });
+      }
+      return;
+    }
+
+    try {
+      const msg = JSON.parse(data.toString()) as ClientMessage;
+      if (msg.type === "start") {
+        session.mimeType = msg.mimeType || "audio/webm";
+        session.transcript = [];
+        session.nextCaptionId = 1;
+      }
+      // "end" currently needs no server-side action; the summary is
+      // assembled client-side from messages already received.
+    } catch {
+      send(ws, { type: "error", message: "Unrecognized message." });
+    }
+  });
+});
+
+httpServer.listen(PORT, () => {
+  console.log(`decode-rx server listening on :${PORT}`);
+});

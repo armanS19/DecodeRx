@@ -7,7 +7,12 @@ try {
 import { createServer } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
 import { transcribe, transcriptionMode } from "./transcribe.js";
-import { findGlossaryTerms } from "./jargon.js";
+import { findGlossaryTerms, isInGlossary } from "./jargon.js";
+import {
+  detectJargonWithClaude,
+  findCachedLlmTerms,
+  llmFallbackEnabled,
+} from "./claude.js";
 import type { ClientMessage, ServerMessage } from "./types.js";
 
 /**
@@ -32,6 +37,34 @@ interface Session {
 
 function send(ws: WebSocket, msg: ServerMessage) {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(msg));
+}
+
+/**
+ * Second-stage jargon detection for one caption: emit any LLM-explained
+ * terms we've cached from earlier sentences immediately, then ask Claude
+ * about the new sentence for anything the glossary missed.
+ */
+async function runLlmFallback(
+  ws: WebSocket,
+  captionId: number,
+  text: string,
+  glossaryHits: { term: string }[]
+) {
+  const alreadyFlagged = new Set(glossaryHits.map((h) => h.term.toLowerCase()));
+
+  const emit = (term: string, explanation: string) => {
+    const key = term.toLowerCase();
+    if (alreadyFlagged.has(key) || isInGlossary(term)) return;
+    alreadyFlagged.add(key);
+    send(ws, { type: "jargon", captionId, term, explanation, source: "llm" });
+  };
+
+  // Cache hits cost nothing — no API call for terms explained earlier.
+  for (const hit of findCachedLlmTerms(text)) emit(hit.term, hit.explanation);
+
+  for (const hit of await detectJargonWithClaude(text)) {
+    emit(hit.term, hit.explanation);
+  }
 }
 
 const httpServer = createServer((req, res) => {
@@ -71,7 +104,8 @@ wss.on("connection", (ws) => {
         send(ws, { type: "caption", id, text });
 
         // Fast path: deterministic glossary lookup, effectively instant.
-        for (const hit of findGlossaryTerms(text)) {
+        const glossaryHits = findGlossaryTerms(text);
+        for (const hit of glossaryHits) {
           send(ws, {
             type: "jargon",
             captionId: id,
@@ -79,6 +113,12 @@ wss.on("connection", (ws) => {
             explanation: hit.explanation,
             source: "glossary",
           });
+        }
+
+        // Smart path: Claude fallback for jargon the glossary missed.
+        // Fire-and-forget — captions are never blocked on this.
+        if (llmFallbackEnabled) {
+          void runLlmFallback(ws, id, text, glossaryHits);
         }
       } catch (err) {
         console.error("transcription failed:", err);
@@ -109,6 +149,8 @@ httpServer.listen(PORT, () => {
   console.log(
     `decode-rx server listening on :${PORT} (transcription: ${transcriptionMode}${
       transcriptionMode === "mock" ? " — set OPENAI_API_KEY for Whisper" : ""
+    }, llm fallback: ${
+      llmFallbackEnabled ? "on" : "off — set ANTHROPIC_API_KEY to enable"
     })`
   );
 });
